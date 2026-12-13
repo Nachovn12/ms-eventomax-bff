@@ -85,4 +85,13 @@ public class KafkaAdminRoutingController {
     ResponseEntity<byte[]> deleteConsumerGroup(HttpServletRequest request) throws IOException {
         return client.kafkaAdmin(HttpMethod.DELETE, request);
     }
+
+    @PostMapping("/consumer-groups/{groupId}/offsets/reset")
+    @Operation(
+            summary = "Resetear offsets de consumer group en Kafka",
+            description = "Previsualiza (dryRun=true por defecto) o ejecuta (dryRun=false, confirm=true) el reset de offsets de un consumer group EMPTY permitido (ej. prefijo eft-demo-) vía kafka-admin (rol Admin).")
+    @Parameter(name = "groupId", in = ParameterIn.PATH, required = true, description = "ID del consumer group")
+    ResponseEntity<byte[]> resetConsumerGroupOffsets(HttpServletRequest request) throws IOException {
+        return client.kafkaAdmin(HttpMethod.POST, request);
+    }
 }
