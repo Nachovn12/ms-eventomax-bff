@@ -53,6 +53,12 @@ class DomainRoutingClientTests {
 			var kafkaAdminResponse = client.kafkaAdmin(HttpMethod.GET, new MockHttpServletRequest("GET", "/api/kafka-admin/topics"));
 			assertThat(kafkaAdminResponse.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
 			assertThat(kafkaAdminResponse.getBody()).isNull();
+
+			var resetRequest = new MockHttpServletRequest("POST", "/api/kafka-admin/consumer-groups/eft-demo-replay/offsets/reset");
+			resetRequest.setContent("{\"topic\":\"productions.events\",\"partitions\":[0],\"strategy\":\"EARLIEST\"}".getBytes());
+			var resetResponse = client.kafkaAdmin(HttpMethod.POST, resetRequest);
+			assertThat(resetResponse.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
+			assertThat(resetResponse.getBody()).isNull();
 		}
 	}
 
@@ -105,6 +111,12 @@ class DomainRoutingClientTests {
 				assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
 				assertThat(response.getBody()).isNull();
 				assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(1));
+
+				var resetReq = new MockHttpServletRequest("POST", "/api/kafka-admin/consumer-groups/eft-demo-replay/offsets/reset");
+				resetReq.setContent("{\"topic\":\"productions.events\",\"partitions\":[0],\"strategy\":\"EARLIEST\"}".getBytes());
+				var resetResponse = client.kafkaAdmin(HttpMethod.POST, resetReq);
+				assertThat(resetResponse.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
+				assertThat(resetResponse.getBody()).isNull();
 			}
 		}
 		finally { server.stop(0); }

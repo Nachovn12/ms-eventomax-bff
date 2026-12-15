@@ -1123,6 +1123,126 @@ class MsEventomaxBffApplicationTests {
 				.andExpect(content().bytes(notFoundBody));
 	}
 
+	@Test
+	void adminCanPreviewAndApplyKafkaOffsetResetPreservingRequestAndResponse() throws Exception {
+		String adminToken = ISSUER.sign(ISSUER.validClaims("access_as_user", "Admin"));
+		String previewReq = "{\"topic\":\"productions.events\",\"partitions\":[0,1],\"strategy\":\"EARLIEST\"}";
+		byte[] previewRes = "{\"groupId\":\"eft-demo-replay\",\"topic\":\"productions.events\",\"strategy\":\"EARLIEST\",\"dryRun\":true,\"applied\":false,\"status\":\"PREVIEW\",\"groupState\":\"STABLE\"}".getBytes(StandardCharsets.UTF_8);
+		PRODUCTIONS.respond(200, previewRes, Map.of("Content-Type", "application/json"));
+
+		this.mockMvc.perform(post("/api/kafka-admin/consumer-groups/eft-demo-replay/offsets/reset")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+						.header(HttpHeaders.CONTENT_TYPE, "application/json")
+						.content(previewReq))
+				.andExpect(status().isOk())
+				.andExpect(header().string(HttpHeaders.CONTENT_TYPE, containsString("application/json")))
+				.andExpect(content().bytes(previewRes));
+
+		String applyReq = "{\"topic\":\"productions.events\",\"partitions\":[0,1],\"strategy\":\"EARLIEST\",\"dryRun\":false,\"confirm\":true}";
+		byte[] applyRes = "{\"groupId\":\"eft-demo-replay\",\"topic\":\"productions.events\",\"strategy\":\"EARLIEST\",\"dryRun\":false,\"applied\":true,\"status\":\"RESET_APPLIED\",\"groupState\":\"EMPTY\"}".getBytes(StandardCharsets.UTF_8);
+		PRODUCTIONS.respond(200, applyRes, Map.of("Content-Type", "application/json"));
+
+		this.mockMvc.perform(post("/api/kafka-admin/consumer-groups/eft-demo-replay/offsets/reset")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+						.header(HttpHeaders.CONTENT_TYPE, "application/json")
+						.content(applyReq))
+				.andExpect(status().isOk())
+				.andExpect(content().bytes(applyRes));
+
+		assertThat(PRODUCTIONS.requests()).hasSize(2);
+		var firstCaptured = PRODUCTIONS.requests().get(0);
+		assertThat(firstCaptured.method()).isEqualTo("POST");
+		assertThat(firstCaptured.path()).isEqualTo("/api/kafka-admin/consumer-groups/eft-demo-replay/offsets/reset");
+		assertThat(firstCaptured.headers().getFirst(HttpHeaders.AUTHORIZATION)).isEqualTo("Bearer " + adminToken);
+		assertThat(new String(firstCaptured.body(), StandardCharsets.UTF_8)).isEqualTo(previewReq);
+		assertThat(new String(PRODUCTIONS.requests().get(1).body(), StandardCharsets.UTF_8)).isEqualTo(applyReq);
+	}
+
+	@Test
+	void preservesKafkaOffsetResetErrorsFromDownstream() throws Exception {
+		String adminToken = ISSUER.sign(ISSUER.validClaims("access_as_user", "Admin"));
+		String requestBody = "{\"topic\":\"productions.events\",\"partitions\":[0],\"strategy\":\"EARLIEST\",\"dryRun\":false,\"confirm\":true}";
+
+		byte[] badRequestBody = "{\"error\":\"Para aplicar el reset de offsets debe confirmar explícitamente\"}".getBytes(StandardCharsets.UTF_8);
+		PRODUCTIONS.respond(400, badRequestBody, Map.of("Content-Type", "application/json"));
+		this.mockMvc.perform(post("/api/kafka-admin/consumer-groups/eft-demo-replay/offsets/reset")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+						.header(HttpHeaders.CONTENT_TYPE, "application/json")
+						.content(requestBody))
+				.andExpect(status().isBadRequest())
+				.andExpect(content().bytes(badRequestBody));
+
+		byte[] conflictBody = "{\"error\":\"El grupo no está EMPTY\"}".getBytes(StandardCharsets.UTF_8);
+		PRODUCTIONS.respond(409, conflictBody, Map.of("Content-Type", "application/json"));
+		this.mockMvc.perform(post("/api/kafka-admin/consumer-groups/eft-demo-replay/offsets/reset")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+						.header(HttpHeaders.CONTENT_TYPE, "application/json")
+						.content(requestBody))
+				.andExpect(status().isConflict())
+				.andExpect(content().bytes(conflictBody));
+
+		byte[] forbiddenBody = "{\"error\":\"El grupo de consumidores está protegido\"}".getBytes(StandardCharsets.UTF_8);
+		PRODUCTIONS.respond(403, forbiddenBody, Map.of("Content-Type", "application/json"));
+		this.mockMvc.perform(post("/api/kafka-admin/consumer-groups/report-group/offsets/reset")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+						.header(HttpHeaders.CONTENT_TYPE, "application/json")
+						.content(requestBody))
+				.andExpect(status().isForbidden())
+				.andExpect(content().bytes(forbiddenBody));
+
+		byte[] timeoutBody = "{\"error\":\"Timeout al consultar grupo de consumidores en Kafka\"}".getBytes(StandardCharsets.UTF_8);
+		PRODUCTIONS.respond(504, timeoutBody, Map.of("Content-Type", "application/json"));
+		this.mockMvc.perform(post("/api/kafka-admin/consumer-groups/eft-demo-replay/offsets/reset")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+						.header(HttpHeaders.CONTENT_TYPE, "application/json")
+						.content(requestBody))
+				.andExpect(status().isGatewayTimeout())
+				.andExpect(content().bytes(timeoutBody));
+	}
+
+	@Test
+	void rejectsUnauthorizedAndForbiddenKafkaOffsetReset() throws Exception {
+		String requestBody = "{\"topic\":\"productions.events\",\"partitions\":[0],\"strategy\":\"EARLIEST\"}";
+
+		this.mockMvc.perform(post("/api/kafka-admin/consumer-groups/eft-demo-replay/offsets/reset")
+						.header(HttpHeaders.CONTENT_TYPE, "application/json")
+						.content(requestBody))
+				.andExpect(status().isUnauthorized());
+
+		String invalidToken = ISSUER.signWithUntrustedKey(ISSUER.validClaims("access_as_user", "Admin"));
+		this.mockMvc.perform(post("/api/kafka-admin/consumer-groups/eft-demo-replay/offsets/reset")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + invalidToken)
+						.header(HttpHeaders.CONTENT_TYPE, "application/json")
+						.content(requestBody))
+				.andExpect(status().isUnauthorized());
+
+		for (String role : List.of("Productor", "Organizador", "Auditor")) {
+			String roleToken = ISSUER.sign(ISSUER.validClaims("access_as_user", role));
+			this.mockMvc.perform(post("/api/kafka-admin/consumer-groups/eft-demo-replay/offsets/reset")
+							.header(HttpHeaders.AUTHORIZATION, "Bearer " + roleToken)
+							.header(HttpHeaders.CONTENT_TYPE, "application/json")
+							.content(requestBody))
+					.andExpect(status().isForbidden());
+		}
+
+		String wrongScopeToken = ISSUER.sign(ISSUER.validClaims("other_scope", "Admin"));
+		this.mockMvc.perform(post("/api/kafka-admin/consumer-groups/eft-demo-replay/offsets/reset")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + wrongScopeToken)
+						.header(HttpHeaders.CONTENT_TYPE, "application/json")
+						.content(requestBody))
+				.andExpect(status().isForbidden());
+
+		assertThat(PRODUCTIONS.requests()).isEmpty();
+	}
+
+	@Test
+	void openApiDocumentsKafkaOffsetResetEndpoint() throws Exception {
+		this.mockMvc.perform(get("/v3/api-docs"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.paths['/api/kafka-admin/consumer-groups/{groupId}/offsets/reset'].post.summary")
+						.value("Resetear offsets de consumer group en Kafka"));
+	}
+
 	@RestController
 	static class TestEndpoint {
 

@@ -13,13 +13,19 @@
 - **Contrato OpenAPI 3.1 y Swagger UI Nativo:** Expone `/swagger-ui/index.html` y `/v3/api-docs` en lectura pública (mientras todas las rutas `/api/**` exigen Bearer JWT), con 9 tags ordenados funcionalmente mediante `OpenApiConfiguration`.
 - **Servicio Stateless:** No posee base de datos propia ni migraciones Flyway (`mem_limit: 640m`, puerto loopback `127.0.0.1:8081->8080`).
 
-## Accesos en Vivo (Demo AWS)
+## Novedades del Examen Final Transversal (EFT)
+
+- **EFT-04:** enrutamiento de POST /api/kafka-admin/consumer-groups/{groupId}/offsets/reset hacia Kafka Admin, preservando autorización y respuesta downstream.
+- **Seguridad:** rol Admin y scope access_as_user para la administración Kafka; el BFF revalida JWT. Dry-run, confirmación y restricciones de grupos se aplican en Kafka Admin. El BFF no ejecuta directamente operaciones sobre el broker.
+- **Integración cloud pendiente:** registrar una ruta explícita por endpoint protegido en API Gateway, incluido reset. Verificar 401 sin token, 403 sin autorización y respuesta válida con Admin. Mantener puerto BFF sin exposición pública.
+
+## Accesos previstos (Demo AWS)
 
 | Recurso | Enlace HTTPS | Autenticación | Uso |
 | :--- | :--- | :--- | :--- |
 | **Swagger UI (API BFF)** | [Abrir Swagger UI](https://7dewsdyt7i.execute-api.us-east-1.amazonaws.com/swagger-ui/index.html) | Lectura pública | Inspección interactiva y pruebas con botón **Authorize (`Bearer <JWT>`)** |
 | **Especificación OpenAPI JSON** | [Descargar `/v3/api-docs`](https://7dewsdyt7i.execute-api.us-east-1.amazonaws.com/v3/api-docs) | Lectura pública | Contrato OpenAPI 3.1 completo del BFF |
-| **Portal Web EventoMax** | [Abrir Portal Web](https://eventomax-production-portal-app.s3.us-east-1.amazonaws.com/index.html) | OAuth 2.0 PKCE | Cliente SPA principal que consume este BFF |
+| **Portal Web EventoMax** | [Abrir Portal Web](https://7dewsdyt7i.execute-api.us-east-1.amazonaws.com/index.html) | OAuth 2.0 PKCE | Cliente SPA principal que consume este BFF |
 
 ## Matriz de Enrutamiento y Autorización RBAC
 
@@ -38,8 +44,9 @@ El orden de dominio configurado en `OpenApiConfiguration` agrupa las operaciones
 | **Auditoría** | `GET /api/audit/timeline` | `Admin`, `Auditor` | `ms-eventomax-audit` |
 | **RabbitMQ Admin** | `/api/rabbit-admin/queues/**`, `/exchanges/**`, `/bindings` | `Admin` | `ms-eventomax-rabbit-admin` |
 | **Kafka Admin** | `/api/kafka-admin/topics/**`, `/consumer-groups/**` | `Admin` | `eventomax-kafka-admin` |
+| **Kafka Admin (EFT-04)** | `POST /api/kafka-admin/consumer-groups/{groupId}/offsets/reset` | `Admin` + `access_as_user` | `eventomax-kafka-admin` |
 
-Las rutas `/actuator/health`, `/swagger-ui/**` y `/v3/api-docs/**` son públicas; el resto responde `401 Unauthorized` o `403 Forbidden`.
+En la configuración de seguridad del BFF, health y documentación OpenAPI permiten lectura sin JWT. Esto no autoriza su exposición pública indiscriminada en API Gateway. Las APIs protegidas responden `401 Unauthorized` o `403 Forbidden` según el caso.
 
 ## Stack Tecnológico
 
@@ -89,7 +96,8 @@ Las rutas `/actuator/health`, `/swagger-ui/**` y `/v3/api-docs/**` son públicas
 
 ```mermaid
 flowchart TB
-    Edge["Nginx Edge Proxy (:8080)"] -->|"/api/** · /swagger-ui/** · /v3/api-docs"| BFF
+    GW["AWS API Gateway · JWT Authorizer"] --> Edge["Nginx Edge Proxy (:8080)"]
+    Edge -->|"/api/** · /swagger-ui/** · /v3/api-docs"| BFF
 
     subgraph BFF["ms-eventomax-bff (:8081)"]
         direction LR
@@ -114,7 +122,7 @@ flowchart TB
     ROUTE --> NOT
     ROUTE --> REP
     ROUTE --> AUD
-    ROUTE --> ADM
+    ROUTE -->|"Administración autorizada · reset offsets"| ADM
 ```
 
 ## Variables de Entorno e Integración
@@ -141,3 +149,16 @@ flowchart TB
 # Levantar contenedor en red privada eventomax-net (mem_limit: 640m)
 docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
 ```
+
+## Evidencias de validación EFT
+
+| Evidencia | Resultado |
+| :--- | :--- |
+| Integración | [PR #30](https://github.com/Nachovn12/ms-eventomax-bff/pull/30) |
+| CI de referencia | [GitHub Actions 49470288354](https://github.com/Nachovn12/ms-eventomax-bff/actions/runs/49470288354) |
+| Commit de código validado | [`007039b`](https://github.com/Nachovn12/ms-eventomax-bff/commit/007039be3c174b7f4e3fd6e8ebe6cb76907e4bf0) |
+| Pruebas y build | 298/298 pruebas aprobadas, Docker Build y reportes Surefire publicados. |
+
+**Estado:** código integrado y probado en CI; despliegue definitivo y validación integral AWS pendientes. Las URLs de demo son referencias del entorno previsto, no disponibilidad confirmada.
+
+[Runbook EFT de despliegue y rollback](https://github.com/Nachovn12/infra-eventomax/blob/7f8bb34ae5818439d9b4866bed1c334a799dd365/docs/RUNBOOK_COMPOSE_DESPLIEGUE.md) · [Infraestructura](https://github.com/Nachovn12/infra-eventomax)
